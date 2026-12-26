@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-title" content="Word Guess">
 <meta name="description" content="Word Guess: find the hidden five-letter word in six tries. A daily word in English and Arabic (كلمة اليوم), practice, and races with friends. Free.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect x=%274%27 y=%2722%27 width=%2718%27 height=%2718%27 rx=%274%27 fill=%27%234CC38A%27/%3E%3Crect x=%2723%27 y=%2722%27 width=%2718%27 height=%2718%27 rx=%274%27 fill=%27%23E8B93C%27/%3E%3Crect x=%2742%27 y=%2722%27 width=%2718%27 height=%2718%27 rx=%274%27 fill=%27%233A4256%27/%3E%3C/svg%3E">
-<title>Word Guess · كلمة اليوم · Game Night</title>
+<title>Word Guess · Game Night</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -246,6 +246,7 @@ h1, h2, h3 { font-family: var(--f-display); margin: 0; line-height: 1.1; font-we
 .dist i.now { background: var(--accent); color: #062514; }
 .emoji-grid { font-size: 20px; line-height: 1.2; letter-spacing: 2px; background: var(--bg-2); border-radius: 12px; padding: 10px 12px; margin: 0 0 12px; white-space: pre; }
 @media (max-height: 680px) { .key { height: 44px; } }
+@media (max-width: 480px) { .top-actions { flex-wrap: nowrap !important; } .top-actions .ghost { white-space: nowrap; padding-inline: 12px; } }
 #btnRules, #btnLeave { display: inline-block !important; } /* this game has no menu button, so keep these on phones */
 </style>
 
@@ -313,7 +314,7 @@ h1, h2, h3 { font-family: var(--f-display); margin: 0; line-height: 1.1; font-we
       <p><span id="roundNo">Today's word</span> <span class="net" id="net"></span></p>
     </div>
     <div class="top-actions">
-      <button class="ghost" id="btnRules" type="button">?</button>
+      <button class="ghost" id="btnRules" type="button">Rules</button>
       <button class="ghost" id="btnLeave" type="button">Back</button>
     </div>
   </header>
@@ -374,7 +375,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const rid = () => Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6);
 
-const me = (() => { let id = getItem(SS, 'wg-id'); if (!id) { id = rid(); setItem(SS, 'wg-id', id); } return id; })();
+const me = (() => { let id = getItem(SS, 'wg-id'); if (!id) { const g = getItem(LS, 'wg-guest'); id = g && g.id && Date.now() - g.ts < 3 * 3600 * 1000 ? g.id : rid(); setItem(SS, 'wg-id', id); } return id; })();
 let myName = getItem(LS, 'wg-name') || '';
 const onlineOK = !/claude|anthropic/i.test(location.hostname) && location.protocol !== 'data:';
 
@@ -486,7 +487,7 @@ function changed() {
   if (role === 'host' || role === 'solo') {
     V = viewFor(me);
     if (role === 'solo') setItem(LS, S.mode === 'daily' ? 'wg-day-' + S.lang : 'wg-practice-' + S.lang, S);
-    else setItem(LS, 'wg-host', { code: roomCode, S });
+    else rzSaveHost('wg-host');
   }
   render();
 }
@@ -523,7 +524,7 @@ function relayStart(listen, onMsg) {
   const topic = RELAY_ROOT + listen;
   relay.clients = RELAYS.map(([url, o]) => {
     let c;
-    try { c = mqtt.connect(url, Object.assign({}, o, { clientId: 'wg-' + me + '-' + Math.random().toString(36).slice(2, 6), connectTimeout: 10000, reconnectPeriod: 4000, keepalive: 30 })); }
+    try { c = mqtt.connect(url, Object.assign({}, o, { clientId: 'wg-' + me + '-' + Math.random().toString(36).slice(2, 6), connectTimeout: 10000, reconnectPeriod: 4000, keepalive: 12 })); }
     catch (e) { return null; }
     c.on('connect', () => c.subscribe(topic));
     c.on('message', (t, buf) => {
@@ -568,9 +569,9 @@ function startHostRelay() {
   /* every guest pings every 5s; anyone silent for 15-20s is treated as gone, and the computer covers their turns */
   beatIv = setInterval(() => {
     const now = Date.now();
-    relayConns.forEach((c, f) => { if (now - c.seen > 20000) { relayConns.delete(f); c.open = false; hostDrop(c); } });
+    relayConns.forEach((c, f) => { if (rzStale(now, c.seen, 20000)) { relayConns.delete(f); c.open = false; hostDrop(c); } });
     conns.forEach(c => {
-      if (!c.relay && c.seen && now - c.seen > 15000) { try { c.close(); } catch (e) { /* skip */ } hostDrop(c); }
+      if (!c.relay && c.seen && rzStale(now, c.seen, 15000)) { try { c.close(); } catch (e) { /* skip */ } hostDrop(c); }
       else { try { c.send({ t: 'ping' }); } catch (e) { /* skip */ } }
     });
   }, 5000);
@@ -579,7 +580,7 @@ function openHostPeer(attempt) {
   attempt = attempt || 0;
   if (typeof Peer === 'undefined') { setNet('Room open · backup link'); return; }
   setNet('Opening room…', true);
-  peer = new Peer(peerIdFor(roomCode), { debug: 1 });
+  peer = new Peer(peerIdFor(roomCode), { debug: 1, token: rjToken() });
   peer.on('open', () => setNet('Room open'));
   peer.on('connection', c => {
     c.on('data', m => hostReceive(c, m));
@@ -588,7 +589,7 @@ function openHostPeer(attempt) {
   });
   peer.on('disconnected', () => { setNet('Reconnecting…', true); setTimeout(() => { try { if (peer && !peer.destroyed) peer.reconnect(); } catch (e) { /* skip */ } }, 1500); });
   peer.on('error', e => {
-    if (e.type === 'unavailable-id' && attempt < 12) {
+    if (e.type === 'unavailable-id' && attempt < 40) {
       setNet('Reopening room…', true);
       try { peer.destroy(); } catch (x) { /* skip */ }
       setTimeout(() => { if (role === 'host') openHostPeer(attempt + 1); }, 3000);
@@ -655,12 +656,14 @@ function hostDrop(c) {
     afterPresence();
   }
 }
+/* someone dropped or came back: the word may be finished without them, and everyone's list needs updating */
+function step() { checkEnd(); changed(); }
 function afterPresence() {
   if (!S) return;
   step();
 }
 function normalizeHost() {
-  S.players.forEach(p => { if (!p.bot) p.online = p.id === me; });
+  S.players.forEach(p => { if (!p.bot) p.online = p.id === me || rjKeep(p); });
   S.waiting.forEach(w => { w.online = false; });
   token++; clearTimeout(timer);
   if (S.phase !== 'lobby') step();
@@ -673,7 +676,7 @@ function joinRoom(code) {
   render();
   setNet('Connecting…', true);
   relayStart(roomTopic('g/' + me), guestRelayMsg);
-  clearTimeout(fallbackTimer); fallbackTimer = setTimeout(useRelay, 4000);
+  clearTimeout(fallbackTimer); fallbackTimer = setTimeout(useRelay, 2500);
   clearTimeout(giveUpTimer);
   giveUpTimer = setTimeout(() => {
     if (role === 'guest' && !everConnected) leave(`Couldn't reach room ${code}. Check the code, and that the host still has the game open.`);
@@ -682,7 +685,7 @@ function joinRoom(code) {
   beatIv = setInterval(() => {
     if (role !== 'guest' || !link || !hostConn) return;
     try { hostConn.send({ t: 'ping' }); } catch (e) { /* skip */ }
-    if (Date.now() - lastHostMsg > 16000) {
+    if (Date.now() - lastHostMsg > 11000) {
       setNet('Lost the host. Reconnecting…', true);
       if (link === 'relay') hostConn.send({ t: 'hello', cid: me, name: myName });
       else { link = null; hostConn = null; lastHostMsg = Date.now(); retryLater(); useRelay(); }
@@ -1074,7 +1077,598 @@ $('modal').addEventListener('click', e => {
 window.addEventListener('pagehide', () => { if (role === 'guest' && hostConn && hostConn.open) { try { hostConn.send({ t: 'away' }); } catch (e) { /* skip */ } } });
 window.addEventListener('beforeunload', e => { if (role === 'host' && conns.size && !window.GN_LEAVING) { e.preventDefault(); e.returnValue = ''; } });
 
-/* ================= boot ================= */
+/* ================= resilience layer (same block in every online game; source: net-resilience.js) =================
+   Smooth + recoverable rooms:
+   - state sends are coalesced (one per 40 ms) and skipped when a player's view did not change
+   - guests skip re-rendering identical states (no flicker, no lost typing)
+   - waking from sleep / coming back online re-syncs at once instead of waiting for the heartbeat
+   - a host whose timers were frozen (screen lock) does not mark everyone as gone
+   - host autosave is throttled, flushed when the page hides, and a crashed host reopens its room by itself
+   - screen wake lock for hosts and guests, error guards so one bad render/message cannot stall the room */
+var RZ_BC = null;
+try { if (typeof BroadcastChannel !== 'undefined') { RZ_BC = new BroadcastChannel('gn-live-' + location.pathname); RZ_BC.onmessage = function (ev) { if (ev.data === 'who' && role === 'host') RZ_BC.postMessage('alive'); }; } } catch (e) { RZ_BC = null; }
+
+var rzToastEl = null, rzToastT = 0;
+function rzToast(text) {
+  try {
+    if (!rzToastEl) {
+      rzToastEl = document.createElement('div');
+      rzToastEl.setAttribute('role', 'status');
+      rzToastEl.style.cssText = 'position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);max-width:86vw;padding:9px 16px;border-radius:999px;background:rgba(20,24,38,.94);color:#fff;font:600 14px/1.3 system-ui,sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.4);z-index:99999;pointer-events:none;opacity:0;transition:opacity .2s;text-align:center';
+      document.body.appendChild(rzToastEl);
+    }
+    rzToastEl.textContent = text; rzToastEl.style.opacity = '1';
+    clearTimeout(rzToastT); rzToastT = setTimeout(function () { rzToastEl.style.opacity = '0'; }, 2600);
+  } catch (e) { /* skip */ }
+}
+
+/* ---- error guards ---- */
+var rzErrN = 0, rzErrAt = 0, rzErrCool = 0;
+function rzErr(where, e) {
+  try { console.error('[game] ' + where, e); } catch (x) { /* skip */ }
+  var now = Date.now();
+  rzErrN = now - rzErrAt > 10000 ? 1 : rzErrN + 1; rzErrAt = now;
+  if (rzErrN >= 3 && now > rzErrCool) {
+    rzErrCool = now + 30000; rzErrN = 0;
+    rzToast('Something glitched. Refreshing…');
+    setTimeout(function () { try { rzWake(true); render(); } catch (x) { /* skip */ } }, 400);
+  }
+}
+window.addEventListener('error', function (ev) { rzErr('error', ev.error || ev.message); });
+window.addEventListener('unhandledrejection', function (ev) { rzErr('promise', ev.reason); });
+
+var rz_render = render;
+render = function () { try { rz_render.apply(this, arguments); } catch (e) { rzErr('render', e); } };
+
+/* ---- host: send only what changed, and no more than once per 40 ms ---- */
+function rzOnline(pid) {
+  try {
+    var f = function (x) { return x.id === pid; };
+    var p = S.players.find(f) || (S.waiting || []).find(f);
+    return !!(p && p.online);
+  } catch (e) { return false; }
+}
+function rzSendTo(c, force) {
+  try {
+    if (!c.open || !c.pid || !S) return;
+    var v = viewFor(c.pid), j = JSON.stringify(v);
+    if (!force && j === c.lastJ) return;
+    c.lastJ = j;
+    c.send({ t: 'state', v: v, hs: hostSess, sv: ++stateSeq });
+  } catch (e) { c.lastJ = null; }
+}
+var rzBc = { pending: false, last: 0 };
+broadcast = function () {
+  if (rzBc.pending) return;
+  rzBc.pending = true;
+  var go = function () { rzBc.pending = false; rzBc.last = Date.now(); conns.forEach(function (c) { rzSendTo(c, false); }); };
+  var since = Date.now() - rzBc.last;
+  if (since >= 40) Promise.resolve().then(go); else setTimeout(go, 40 - since);
+};
+var rz_hostReceive = hostReceive;
+hostReceive = function (c, m) {
+  try {
+    if (m && m.t === 'hello') {
+      var pid = String(m.cid || '').slice(0, 24);
+      /* a known, online player saying hello again (woke up, switched link): just resend the state */
+      if (pid && c.pid === pid && conns.has(c) && rzOnline(pid)) { c.seen = Date.now(); rzSendTo(c, true); return; }
+      c.lastJ = null;
+    } else if (m && m.t === 'act') c.lastJ = null; /* whoever acted always gets an answer, even if the view is unchanged */
+    rz_hostReceive(c, m);
+  } catch (e) { rzErr('host', e); }
+};
+/* heartbeat helper: a beat that arrives far later than 5 s means this phone was frozen, so nobody is "silent" */
+var rzBeatPrev = 0, rzBeatAt = 0, rzBeatFrozen = false;
+function rzStale(now, seen, lim) {
+  if (rzBeatAt !== now) { rzBeatAt = now; rzBeatFrozen = !!rzBeatPrev && now - rzBeatPrev > 9000; rzBeatPrev = now; }
+  return !rzBeatFrozen && now - seen > lim;
+}
+/* slow safety net: every 15 s the host resends each view (guests skip it if nothing changed) */
+setInterval(function () { if (role === 'host' && S) { conns.forEach(function (c) { c.lastJ = null; }); broadcast(); } }, 15000);
+
+/* ---- guest: skip identical states, and say so when the link is down ---- */
+var rz_guestMsg = guestMsg;
+guestMsg = function (m) {
+  try {
+    if (m && m.t === 'state') {
+      if (m.hs === lastState.hs && m.sv <= lastState.sv) return;
+      var j = JSON.stringify(m.v);
+      if (m.hs === lastState.hs && j === lastState.j) { lastState.sv = m.sv; return; }
+      rz_guestMsg(m);
+      lastState.j = j;
+      return;
+    }
+    rz_guestMsg(m);
+  } catch (e) { rzErr('guest', e); }
+};
+var rz_act = act;
+act = function (name, data) {
+  if (role === 'guest') {
+    if (!(hostConn && hostConn.open)) { rzToast('Reconnecting… try again in a moment'); rzWake(true); return; }
+    lastState.j = null;
+  }
+  return rz_act(name, data);
+};
+
+/* ---- wake up / back online: re-sync now ---- */
+var rzWakeAt = 0, rzHiddenAt = 0;
+function rzWake(force) {
+  var now = Date.now();
+  if (document.hidden || (!force && now - rzWakeAt < 1500)) return;
+  rzWakeAt = now;
+  var long = !!rzHiddenAt && now - rzHiddenAt > 8000;
+  try { if (peer && !peer.destroyed && peer.disconnected) peer.reconnect(); } catch (e) { /* skip */ }
+  if (role === 'guest') {
+    if (hostConn && hostConn.open) {
+      try { hostConn.send({ t: 'hello', cid: me, name: myName }); } catch (e) { /* skip */ }
+      if (long) lastHostMsg = Math.min(lastHostMsg, now - 8000); /* a dead link is noticed within a few seconds */
+    } else { try { retryLater(); useRelay(); } catch (e) { /* skip */ } }
+  } else if (role === 'host') {
+    conns.forEach(function (c) { c.lastJ = null; });
+    broadcast();
+  }
+}
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) { rzHiddenAt = Date.now(); rzFlushSave(); }
+  else { rzWake(); rzWakeLock(); rzHiddenAt = 0; }
+});
+window.addEventListener('pageshow', function (ev) { if (ev.persisted) rzWake(true); });
+window.addEventListener('online', function () { rzToast('Back online'); rzWake(true); });
+window.addEventListener('offline', function () { rzToast('You are offline. Waiting for the connection…'); });
+window.addEventListener('pagehide', function () { rzFlushSave(); });
+var rzTickAt = Date.now(), rzSaved = 0;
+setInterval(function () {
+  var now = Date.now(), gap = now - rzTickAt; rzTickAt = now;
+  if (gap > 7000 && !document.hidden) { if (!rzHiddenAt) rzHiddenAt = now - gap; rzWake(true); rzHiddenAt = 0; } /* timers were frozen (screen lock) */
+  if (role === 'host' && now - rzSaved > 60000) rzFlushSave();
+  rzWakeLock();
+}, 3000);
+
+/* ---- host autosave (throttled) and crash recovery ---- */
+var rzSaveT = 0, rzSaveKey = '';
+function rzSaveHost(key) { rzSaveKey = key; if (!rzSaveT) rzSaveT = setTimeout(rzFlushSave, 500); }
+function rzFlushSave() {
+  clearTimeout(rzSaveT); rzSaveT = 0;
+  if (role === 'host' && S && rzSaveKey && roomCode) { rzSaved = Date.now(); setItem(LS, rzSaveKey, { code: roomCode, S: S, ts: rzSaved }); }
+}
+function rzFresh(g) { return !!(g && g.ts && Date.now() - g.ts < 3 * 3600 * 1000); }
+/* only one tab may own a room: ask the other tabs of this game before reopening a saved one */
+function rzAlone(ok, busy) {
+  if (typeof BroadcastChannel === 'undefined') { ok(); return; }
+  var done = false, bc;
+  try { bc = new BroadcastChannel('gn-live-' + location.pathname); } catch (e) { ok(); return; }
+  bc.onmessage = function (ev) { if (ev.data === 'alive' && !done) { done = true; bc.close(); busy(); } };
+  bc.postMessage('who');
+  setTimeout(function () { if (!done) { done = true; bc.close(); ok(); } }, 300);
+}
+
+/* ---- keep the screen on while in a room ---- */
+var rzWL = null;
+function rzWakeLock() {
+  try {
+    var want = (role === 'host' || role === 'guest') && !document.hidden;
+    if (want && !rzWL && navigator.wakeLock) {
+      rzWL = 1;
+      navigator.wakeLock.request('screen').then(function (l) { rzWL = l; l.addEventListener('release', function () { rzWL = null; }); }).catch(function () { rzWL = null; });
+    } else if (!want && rzWL && rzWL !== 1) { rzWL.release(); rzWL = null; }
+  } catch (e) { rzWL = null; }
+}
+
+
+/* ================= comfort layer (same block in every online game; source: play-comfort.js) =================
+   Easier to get around:
+   - one name for all games (gn-name), and no name needed to play the computer
+   - an invite link makes "Join room ABCD" the main button; Enter in the name box joins; messages sit under the name
+   - Cancel while connecting; "All games" on the start screen and in the Menu; "Invite friends" in the Menu
+   - the phone's Back button closes an open sheet or asks before leaving, instead of dropping out of the game
+   - a clear banner when the host's phone stops answering */
+var CF_NIGHT = /[?&]night=/.test(location.search);
+var CF_SITE = /(^|\.)github\.io$|^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+var cfCss = document.createElement('style');
+cfCss.textContent = '#homeMsg:empty{display:none}#homeMsg{margin:0}' +
+  '.ghost,.plist .x{min-height:44px}.net{font-size:12px;letter-spacing:.06em}.stage{justify-content:safe center}.stage>.clock{flex:none}@media (max-width:480px) and (max-height:740px){.stage{gap:10px}.stage>.clock{width:50px;height:50px;font-size:17px}}#cfInvMsg{margin:0 0 14px;overflow-wrap:anywhere}' +
+  '.cf-aim{stroke:#FFE08A!important;stroke-width:1.4!important;fill:rgba(255,224,138,.45)!important}' +
+  '.cf-link{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}' +
+  '.cf-bar{position:fixed;left:50%;top:calc(8px + env(safe-area-inset-top,0px));transform:translateX(-50%);width:min(440px,calc(100vw - 20px));box-sizing:border-box;display:flex;align-items:center;gap:10px;padding:10px 10px 10px 16px;border-radius:16px;background:#2A1B12;color:#FFE9D6;border:1px solid #FF9F5A;font:600 14px/1.35 system-ui,sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.45);z-index:99998}' +
+  '.cf-bar[hidden]{display:none}.cf-bar span{flex:1;min-width:0}' +
+  '.cf-bar button{min-height:44px;padding:0 14px;border-radius:12px;border:1px solid #FF9F5A;background:transparent;color:inherit;font:inherit;cursor:pointer}' +
+  '.cf-code{font:800 40px/1.1 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.14em;text-align:center;margin:4px 0}';
+document.head.appendChild(cfCss);
+var CF_NAME = document.title.split(' · ')[0];   /* read once: the title changes to "Your turn · …" during a game */
+function cfGame() { return CF_NAME; }
+/* Defuse can be switched to Arabic: its own tr() translates these texts too. Everywhere else they stay English. */
+function cfT(s) {
+  if (typeof tr === 'function' && typeof LANG === 'string') return tr.apply(null, arguments);
+  for (var i = 1; i < arguments.length; i++) s = s.split('{' + (i - 1) + '}').join(arguments[i]);
+  return s;
+}
+var cf_toast = rzToast;
+rzToast = function (t) { return cf_toast(cfT(t)); };
+
+/* ---- one name for every game ---- */
+if (!myName) { var cfShared = getItem(LS, 'gn-name'); if (typeof cfShared === 'string') myName = cfShared.trim().slice(0, 14); }
+var cfNoName = false;
+var cf_readName = readName;
+readName = function () {
+  var typed = ($('hName').value || '').trim();
+  if (cfNoName && !typed) { myName = 'Player'; return true; } /* playing the computer: not saved, so rooms still ask */
+  var ok = cf_readName();
+  if (ok) setItem(LS, 'gn-name', myName);
+  return ok;
+};
+['hSolo', 'hContinue'].forEach(function (id) {
+  var b = $(id); if (!b) return;
+  b.addEventListener('click', function () { cfNoName = true; setTimeout(function () { cfNoName = false; }, 0); }, true);
+});
+
+/* ---- start screen ---- */
+(function () {
+  var n = $('hName'), m = $('homeMsg');
+  n.insertAdjacentElement('afterend', m);
+  var c = document.createElement('button');
+  c.type = 'button'; c.id = 'cfCancel'; c.className = 'btn'; c.textContent = 'Cancel'; c.setAttribute('data-t', ''); c.hidden = true;
+  c.addEventListener('click', function () { leave(); });
+  m.insertAdjacentElement('afterend', c);
+  n.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    if (cfCode() && !$('hJoin').disabled) joinFromForm(); else n.blur();
+  });
+  $('hCode').addEventListener('input', cfJoinLook);
+  if (CF_SITE && !CF_NIGHT) {
+    var a = document.createElement('a');
+    a.className = 'ghost cf-link'; a.href = '/'; a.textContent = 'All games'; a.setAttribute('data-t', '');
+    $('hRules').parentNode.appendChild(a);
+  }
+})();
+function cfCode() { var c = ($('hCode').value || '').toUpperCase().replace(/[^A-Z]/g, ''); return c.length === 4 ? c : ''; }
+function cfJoinLook() {
+  var c = cfCode(), base = $('hJoin').textContent.replace(/ [A-Z]{4}$/, ''); /* keeps Defuse's Arabic label */
+  $('hJoin').textContent = c ? base + ' ' + c : base;
+  $('hJoin').classList.toggle('primary', !!c);
+  $('hCreate').classList.toggle('primary', !c);
+}
+var cf_renderHome = renderHome;
+renderHome = function () {
+  if (myName === 'Player' && !getItem(LS, 'gn-name') && !$('hName').value) myName = '';
+  cf_renderHome.apply(this, arguments);
+  cfJoinLook();
+  $('cfCancel').hidden = role !== 'guest';
+};
+var cf_renderLobby = renderLobby;
+renderLobby = function () {
+  cf_renderLobby.apply(this, arguments);
+  var b = $('lLeave');
+  if (b && /^(Leave|Close) room$/.test(b.textContent)) b.textContent = role === 'host' ? 'Close room' : 'Leave room';
+};
+
+/* ---- Menu: Invite friends + All games ---- */
+var cfToHub = false;
+function cfMenuBtn(text, fn, before) {
+  var b = document.createElement('button');
+  b.type = 'button'; b.className = 'btn'; b.textContent = text; b.addEventListener('click', fn);
+  before.parentNode.insertBefore(b, before); return b;
+}
+function cfInvite() {
+  openModal('<h2>' + cfT('Invite <span>friends</span>') + '</h2><p class="lede">' + cfT('Open the link, or type this code in {0}.', esc(cfGame())) + '</p>' +
+    '<p class="cf-code">' + esc(roomCode) + '</p><p class="note" id="cfInvMsg" aria-live="polite" style="text-align:center">' + esc(shareLink()) + '</p>' +
+    '<div class="sheet-actions"><button class="btn" type="button" data-close>' + cfT('Back to the game') + '</button><button class="btn primary" type="button" id="cfShare">' + cfT(navigator.share ? 'Share link' : 'Copy link') + '</button></div>');
+  $('cfShare').addEventListener('click', function () {
+    var link = shareLink(), say = function (t) { var m = $('cfInvMsg'); if (m) m.textContent = t; };
+    if (navigator.share) { navigator.share({ title: cfGame(), text: 'Join my ' + cfGame() + ' room. Code: ' + roomCode, url: link }).catch(function () {}); return; }
+    try { navigator.clipboard.writeText(link).then(function () { say(cfT('Link copied. Send it to your friends.')); }, function () { say(cfT('Copy this link: {0}', link)); }); } catch (e) { say(cfT('Copy this link: {0}', link)); }
+  });
+}
+var cf_openModal = openModal;
+openModal = function () {
+  cf_openModal.apply(this, arguments);
+  try {
+    var lv = $('sheet').querySelector('#mmLeave');
+    if (lv && !CF_NIGHT) {
+      if ((role === 'host' || role === 'guest') && roomCode) cfMenuBtn(cfT('Invite friends'), cfInvite, lv);
+      if (CF_SITE) lv.parentNode.insertBefore(cfMenuBtn(cfT('All games'), function () { cfToHub = true; openLeave(); }, lv), lv.nextSibling);
+    }
+  } catch (e) { rzErr('menu', e); }
+};
+var cf_closeModal = closeModal;
+closeModal = function () { cfToHub = false; return cf_closeModal.apply(this, arguments); };
+/* runs before the game's own handler: leave the room first, then go to the hub */
+$('modal').addEventListener('click', function (e) {
+  if (cfToHub && e.target.closest('#mLeave')) { window.GN_LEAVING = true; setTimeout(function () { location.href = '/'; }, 400); }
+}, true);
+
+/* ---- the phone's Back button ---- */
+var cfPushed = !!(history.state && history.state.cf), cfSkip = false;
+function cfHist() {
+  if (CF_NIGHT) return;
+  try {
+    var inside = !!role && !(role === 'guest' && !V);
+    if (inside && !cfPushed) { history.pushState({ cf: 1 }, '', location.href); cfPushed = true; }
+    else if (!role && cfPushed) { cfPushed = false; cfSkip = true; history.back(); }
+  } catch (e) { /* skip */ }
+}
+window.addEventListener('popstate', function () {
+  if (CF_NIGHT) return;
+  if (cfSkip) { cfSkip = false; if (!role && location.hash) history.replaceState(null, '', location.pathname + location.search); return; }
+  cfPushed = !!(history.state && history.state.cf);
+  if (!role) { cfLinkCode(); return; }
+  if (role === 'guest' && !V) return;
+  if (!$('modal').hidden) closeModal(); else openLeave();
+  if (!cfPushed) { history.pushState({ cf: 1 }, '', location.pathname + location.search + (roomCode ? '#' + roomCode : '')); cfPushed = true; }
+});
+/* a second invite link opened in the same tab only changes the #CODE */
+function cfLinkCode() {
+  var c = (location.hash || '').replace('#', '').toUpperCase();
+  if (!role && /^[A-Z]{4}$/.test(c) && $('hCode').value !== c) { $('hCode').value = c; renderHome(); }
+}
+window.addEventListener('hashchange', cfLinkCode);
+var cf_render = render;
+render = function () { cf_render.apply(this, arguments); cfHist(); cfSpeak(); };
+/* screen readers: say whose turn it is, and don't read the clock every second */
+function cfSpeak() {
+  var s = $('status'), c = $('clock');
+  if (s && !s.closest('[aria-live]')) s.setAttribute('aria-live', 'polite');
+  if (c && !c.hasAttribute('aria-live')) c.setAttribute('aria-live', 'off');
+}
+var cf_setNet = setNet;
+setNet = function (text, warn) { return cf_setNet(String(text || '').replace(' · backup link', ''), warn); };
+/* the top line only talks about the connection when something is wrong; all good is just the green room code */
+var cf_renderNet = renderNet;
+renderNet = function () {
+  cf_renderNet.apply(this, arguments);
+  var n = $('net');
+  if (n && !netWarn && /^(Connected|Room open)$/.test(netText) && n.textContent.indexOf(' · ' + cfT(netText)) > 0) n.textContent = n.textContent.replace(' · ' + cfT(netText), '');
+};
+/* small squares on a phone: the first tap marks the square, a second tap on it plays there */
+function cfAim(el) {
+  if (!window.matchMedia || !matchMedia('(pointer: coarse)').matches || el.classList.contains('cf-aim')) return true;
+  document.querySelectorAll('.cf-aim').forEach(function (x) { x.classList.remove('cf-aim'); });
+  el.classList.add('cf-aim'); $('sub').textContent = 'Tap the same spot again to play there.';
+  return false;
+}
+
+/* ---- banner when the host stops answering ---- */
+var cfBar = document.createElement('div'), cfDownAt = 0;
+cfBar.className = 'cf-bar'; cfBar.hidden = true; cfBar.setAttribute('role', 'status');
+cfBar.innerHTML = '<span></span><button type="button" data-t>Leave</button>';
+cfBar.lastChild.addEventListener('click', function () { openLeave(); });
+document.body.appendChild(cfBar);
+setInterval(function () {
+  var now = Date.now(), down = role === 'guest' && !!V && (!link || now - lastHostMsg > 11000);
+  if (!down) { cfDownAt = 0; if (!cfBar.hidden) cfBar.hidden = true; return; }
+  if (!cfDownAt) cfDownAt = now;
+  if (now - cfDownAt < 6000 || document.hidden) return;
+  var t = navigator.onLine === false ? 'You are offline. Your seat is saved.' : 'The host\'s phone is not answering. Ask them to open the game. Your seat is saved.';
+  t = cfT(t);
+  if (cfBar.firstChild.textContent !== t) cfBar.firstChild.textContent = t;
+  cfBar.hidden = false;
+}, 1000);
+
+/* ================= rejoining =================
+   - a player who drops for a moment keeps the seat and the turn: the host waits RJ_GRACE before calling them away
+   - coming back in a new tab, or under the same name, gives the old seat back instead of a new one
+   - a guest whose host is asleep keeps trying instead of being sent home, and keeps the saved room for 3 hours
+   - dead links are noticed in about 3 seconds, and a guest on the backup link moves back to the direct one
+   - the host can let the computer play for someone who has stopped playing */
+var RJ_K = 'wg', RJ_GRACE = 8000, rjHolds = {}, rjIdle = {};
+function rjName(a, b) { return String(a).trim().toLowerCase() === String(b).trim().toLowerCase(); }
+function rjLive(pid) { return Array.from(conns).some(function (c) { return c.pid === pid && c.open !== false; }); }
+function rjFree(pid) { clearTimeout(rjHolds[pid]); delete rjHolds[pid]; }
+/* give a seat to a returning player's new id */
+function rjMove(p, id) {
+  var old = p.id; p.id = id; rjFree(old); delete rjIdle[old];
+  conns.forEach(function (c) { if (c.pid === old) { c.pid = null; conns.delete(c); } });
+  /* Defuse keeps player ids in these three */
+  if (Array.isArray(S.order)) S.order = S.order.map(function (x) { return x === old ? id : x; });
+  if (S.defId === old) S.defId = id;
+  if (S.pages && S.pages[old]) { S.pages[id] = S.pages[old]; delete S.pages[old]; }
+}
+function rjGone(pid) {
+  rjFree(pid);
+  if (role !== 'host' || !S || rjLive(pid)) return;
+  var i = S.players.findIndex(function (x) { return x.id === pid; }), p = S.players[i];
+  var w = S.waiting.find(function (x) { return x.id === pid; });
+  if (w) w.online = false;
+  if (p) {
+    p.online = false;
+    var k = S.waiting.findIndex(function (x) { return x.online !== false && rjName(x.name, p.name); });
+    if (k >= 0) { rjMove(p, S.waiting.splice(k, 1)[0].id); p.online = true; }
+    else if (S.phase === 'lobby' && S.players.some(function (x) { return x !== p && !x.bot && x.online && rjName(x.name, p.name); })) S.players.splice(i, 1);
+  }
+  afterPresence(); changed();
+}
+function rjHold(pid, ms) {
+  if (S && S.phase === 'lobby') { rjGone(pid); return; }
+  rjFree(pid); rjHolds[pid] = setTimeout(function () { rjGone(pid); }, ms || RJ_GRACE);
+}
+/* used by normalizeHost: after the host reloads, everyone gets a moment to come back before the computer plays for them */
+function rjKeep(p) {
+  if (role !== 'host' || !p.online || p.id === me || !S || S.phase === 'lobby') return false;
+  rjHold(p.id, 15000); return true;
+}
+hostDrop = function (c) {
+  if (!conns.has(c)) return;
+  conns.delete(c);
+  if (!c.pid || rjLive(c.pid)) return;
+  if (Date.now() - (c.seen || 0) > 12000) rjGone(c.pid); else rjHold(c.pid);
+};
+function rjHello(m) {
+  var pid = String(m.cid || '').slice(0, 24), name = String(m.name || '').trim().slice(0, 14) || 'Player';
+  if (!pid || pid === S.hostId) return;
+  rjFree(pid); delete rjIdle[pid];
+  var has = function (x) { return x.id === pid; };
+  if (S.players.some(has) || S.waiting.some(has)) return;
+  var quiet = function (id) { var t = 0; conns.forEach(function (c) { if (c.pid === id) t = Math.max(t, c.seen || 0); }); return Date.now() - t > 7000; }; /* phones ping every 5 s */
+  var p = S.players.find(function (x) { return !x.bot && x.id !== S.hostId && rjName(x.name, name) && (!x.online || rjHolds[x.id] || quiet(x.id)); });
+  if (p) rjMove(p, pid);
+}
+var RJ_LIGHT = /^(ink|typing|fill|sync|lite)$/; /* small, frequent messages that need no answer */
+var rj_hostReceive = hostReceive;
+hostReceive = function (c, m) {
+  var isAct = false;
+  if (role === 'host' && S && m && typeof m === 'object') {
+    if (m.t === 'away' && c.pid) { c.seen = Date.now(); conns.delete(c); if (!rjLive(c.pid)) rjHold(c.pid); return; }
+    if (m.t === 'bye' && c.pid) rjFree(c.pid);
+    if (m.t === 'hello') rjHello(m);
+    isAct = m.t === 'act' && !!c.pid && !RJ_LIGHT.test(m.act);
+    if (isAct && rjIdle[c.pid]) { delete rjIdle[c.pid]; var p = S.players.find(function (x) { return x.id === c.pid; }); if (p) { p.online = true; afterPresence(); } }
+  }
+  rj_hostReceive(c, m);
+  /* a tap that changed nothing still gets an answer, so the player's screen stops waiting */
+  if (isAct) setTimeout(function () { if (role === 'host' && conns.has(c) && c.lastJ === null) rzSendTo(c, true); }, 60);
+};
+/* the full game log can be bigger than the game: guests get the newest lines */
+var rj_viewFor = viewFor;
+viewFor = function (pid) { var v = rj_viewFor(pid); if (role === 'host' && pid !== me && v && Array.isArray(v.log) && v.log.length > 40) v.log = v.log.slice(-40); return v; };
+
+/* ---- host: play for someone who has stopped playing ---- */
+function rjPeople() { return role === 'host' && S && S.phase !== 'lobby' && S.phase !== 'over' ? S.players.filter(function (p) { return !p.bot && p.online && p.id !== me; }) : []; }
+function rjSkipSheet() {
+  openModal('<h2>' + cfT('Someone <span>not playing?</span>') + '</h2><p class="lede">' + cfT('The game carries on without them. They get their seat back as soon as they tap something.') + '</p><div class="menu-list" id="rjList"></div><div class="sheet-actions"><button class="btn primary" type="button" data-close>' + cfT('Back to the game') + '</button></div>');
+  rjPeople().forEach(function (p) {
+    var b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.textContent = cfT('Carry on without {0}', p.name);
+    b.addEventListener('click', function () { closeModal(); if (!S.players.includes(p) || !p.online) return; rjIdle[p.id] = 1; p.online = false; afterPresence(); changed(); });
+    $('rjList').appendChild(b);
+  });
+}
+var rj_openModal = openModal;
+openModal = function () {
+  rj_openModal.apply(this, arguments);
+  var lv = $('sheet').querySelector('#mmLeave');
+  if (lv && rjPeople().length) cfMenuBtn(cfT('Someone not playing?'), rjSkipSheet, lv);
+};
+
+/* ---- guest ---- */
+var rjSlowT = 0;
+var rj_joinRoom = joinRoom;
+joinRoom = function (code) {
+  var g = getItem(LS, RJ_K + '-guest'), known = CF_NIGHT || !!(g && g.code === code && rzFresh(g));
+  rj_joinRoom(code);
+  if (known) clearTimeout(giveUpTimer); /* they were in this room: keep trying until they cancel */
+  clearTimeout(rjSlowT);
+  rjSlowT = setTimeout(function () {
+    if (role !== 'guest' || everConnected || roomCode !== code) return;
+    homeMsg = known ? cfT('The host\'s phone isn\'t answering yet. Ask them to open the game. You\'ll get your seat back by yourself.') : cfT('Still looking for room {0}. Is the host\'s game open?', code);
+    homeErr = false; renderHome();
+  }, 8000);
+};
+function rjSave() { if (role === 'guest' && roomCode && everConnected) setItem(LS, RJ_K + '-guest', { code: roomCode, id: me, ts: Date.now() }); }
+var rj_linked = linked;
+linked = function (how) { rj_linked(how); rjSave(); rjUpAt = Date.now(); };
+setInterval(function () { if (link) rjSave(); }, 30000);
+var rj_leave = leave;
+leave = function (msg) { clearTimeout(rjSlowT); Object.keys(rjHolds).forEach(rjFree); rjIdle = {}; return rj_leave(msg); };
+var rj_waitNet = waitNet;
+waitNet = function (fn) {
+  var w = rj_waitNet(fn);
+  if (w) {
+    homeMsg = cfT('Getting connected…'); homeErr = false; renderHome();
+    setTimeout(function () { if (!role && !window.NET_DONE) { homeMsg = cfT('Slow connection. Still trying…'); renderHome(); } }, 6000);
+  }
+  return w;
+};
+/* the same secret each time lets a reloaded host take its own room address back at once */
+function rjToken() { var t = getItem(LS, 'gn-ptok'); if (!t) { t = rid() + rid(); setItem(LS, 'gn-ptok', t); } return t; }
+
+/* ---- dead links ---- */
+var rjRelay = null, rjIceAt = 0, rjProbe = 0, rjUpAt = 0, rjHid = 0;
+var rj_relayStart = relayStart;
+relayStart = function (listen, fn) { rjRelay = [listen, fn]; return rj_relayStart(listen, fn); };
+function rjFreshRelay() { if ((role === 'host' || role === 'guest') && rjRelay) relayStart(rjRelay[0], rjRelay[1]); }
+function rjRelink() {
+  if (role !== 'guest' || link !== 'peer') return;
+  var old = hostConn; link = null; hostConn = null;
+  setNet('Reconnecting…', true); retryLater(); useRelay();
+  try { if (old) old.close(); } catch (e) { /* skip */ }
+}
+/* the direct-link service could not be reached when this phone joined: start again with it */
+function rjNewPeer() {
+  if (typeof Peer === 'undefined') return;
+  var p = peer = new Peer({ debug: 1 });
+  p.on('open', connectHost);
+  p.on('disconnected', function () { setTimeout(function () { try { if (peer === p && !p.destroyed) p.reconnect(); } catch (e) { /* skip */ } }, 1500); });
+  p.on('error', function () { if (link || peer !== p) return; useRelay(); setNet('Connection problem. Retrying…', true); retryLater(); });
+}
+/* the first try can vanish without an error when the host's phone went away without signing off: try again every 10 s */
+var rjTryAt = 0, rj_connectHost = connectHost;
+connectHost = function () { rjTryAt = Date.now(); return rj_connectHost(); };
+function rjRetry(now) {
+  if (link || !peer || peer.destroyed || !peer.open || !rjTryAt || now - rjTryAt < 10000) return;
+  hostConn = null;
+  try { Object.keys(peer.connections || {}).forEach(function (k) { peer.connections[k].slice().forEach(function (c) { if (!c.open) c.close(); }); }); } catch (e) { /* skip */ }
+  connectHost();
+}
+function rjBack(asleep) {
+  if (asleep > 15000) rjFreshRelay();
+  if (role === 'guest' && link && hostConn) { rjProbe = Date.now(); try { hostConn.send({ t: 'hello', cid: me, name: myName }); } catch (e) { /* skip */ } }
+}
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) { rjHid = Date.now(); return; }
+  var ms = rjHid ? Date.now() - rjHid : 0; rjHid = 0;
+  if (ms > 3000) rjBack(ms);
+});
+window.addEventListener('online', function () { rjBack(Infinity); }); /* wifi to mobile data: the old links are gone */
+setInterval(function () {
+  if (role !== 'guest') { rjIceAt = rjProbe = 0; return; }
+  var now = Date.now(), pc = link === 'peer' && hostConn && hostConn.peerConnection, st = pc ? pc.iceConnectionState : '';
+  if (st === 'failed' || st === 'closed') { rjIceAt = 0; rjRelink(); }
+  else if (st === 'disconnected') { if (!rjIceAt) rjIceAt = now; else if (now - rjIceAt > 2500) { rjIceAt = 0; rjRelink(); } }
+  else rjIceAt = 0;
+  if (rjProbe && now - rjProbe > 3000) {
+    if (link && lastHostMsg < rjProbe) { if (link === 'peer') rjRelink(); else if (hostConn) hostConn.send({ t: 'hello', cid: me, name: myName }); }
+    rjProbe = 0;
+  }
+  rjRetry(now);
+  if (link === 'relay' && !document.hidden && now - rjUpAt > 30000) {
+    rjUpAt = now;
+    try { if (!peer || peer.destroyed) rjNewPeer(); else if (peer.disconnected) peer.reconnect(); else connectHost(); } catch (e) { /* skip */ }
+    setTimeout(function () {
+      try { Object.keys((peer && peer.connections) || {}).forEach(function (k) { peer.connections[k].slice().forEach(function (c) { if (!c.open) c.close(); }); }); } catch (e) { /* skip */ }
+    }, 10000);
+  }
+}, 1000);
+
+/* ---- "Sending…" when the host takes a moment to answer a tap ---- */
+var cfChip = document.createElement('div'), cfChipT = 0, cfChipOff = 0;
+cfChip.hidden = true; cfChip.textContent = 'Sending…'; cfChip.setAttribute('data-t', '');
+cfChip.style.cssText = 'position:fixed;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));padding:6px 12px;border-radius:999px;background:rgba(20,24,38,.9);color:#fff;font:600 13px/1.3 system-ui,sans-serif;z-index:99997;pointer-events:none';
+document.body.appendChild(cfChip);
+function cfSent(on) {
+  clearTimeout(cfChipT); clearTimeout(cfChipOff);
+  if (!on) { cfChip.hidden = true; return; }
+  cfChipT = setTimeout(function () { cfChip.hidden = false; }, 350);
+  cfChipOff = setTimeout(function () { /* the host always answers a tap, so silence means the link is bad: check it and free the buttons */
+    cfChip.hidden = true;
+    if (role !== 'guest' || !V) return;
+    rzToast('That may not have gone through. Try again.'); rjBack(0); render();
+  }, 3000);
+}
+function cfLinkUp() { return !!(hostConn && hostConn.open) && (link !== 'relay' || relay.clients.some(function (c) { return c.connected; })); }
+var cf_act = act;
+act = function (name, data) {
+  if (role === 'guest' && !RJ_LIGHT.test(name)) {
+    if (!cfLinkUp()) { setNet('Reconnecting…', true); rzToast('Reconnecting… try again in a moment'); if (!hostConn) rzWake(true); setTimeout(render, 0); return; }
+    cfSent(true);
+  }
+  return cf_act(name, data);
+};
+var cf_guestMsg = guestMsg;
+guestMsg = function (m) { if (m && m.t === 'state') cfSent(false); return cf_guestMsg(m); };
+
+/* ---- Game Night ---- */
+var rjNi; /* which game of the night this room belongs to, so a reload reopens this match and never an older one */
+function rjNightIdx() { return window.GN && GN.idx ? GN.idx() : null; }
+function rjNightRoom(g) { return !!(g && g.S && rjNightIdx() != null && g.code === GN.code() && g.ni === rjNightIdx() && rzFresh(g)); }
+var rj_render = render;
+render = function () { if (CF_NIGHT && role === 'host' && rjNi === undefined) rjNi = rjNightIdx(); rj_render.apply(this, arguments); };
+rzFlushSave = function () {
+  clearTimeout(rzSaveT); rzSaveT = 0;
+  if (role === 'host' && S && rzSaveKey && roomCode) { rzSaved = Date.now(); setItem(LS, rzSaveKey, { code: roomCode, S: S, ts: rzSaved, ni: rjNi }); }
+};
+var rj_shareLink = shareLink;
+shareLink = function () { return CF_NIGHT && window.GN && GN.code() ? location.origin + '/?join=' + GN.code() : rj_shareLink(); };
+/* ================= end of comfort layer ================= */
+
 (function boot() {
   const hashCode = (location.hash || '').replace('#', '').toUpperCase().replace(/[^A-Z]/g, '');
   if (hashCode.length === 4) $('hCode').value = hashCode;
@@ -1084,9 +1678,9 @@ window.addEventListener('beforeunload', e => { if (role === 'host' && conns.size
   if (!onlineOK) return;
   NET.then(() => {
     if (role) return;
-    if (window.GN && GN.code()) { $('hName').value = GN.name(); if (GN.isHost()) createRoom(); else { $('hCode').value = GN.code(); joinFromForm(); } return; }
-    if (myName && savedHost && savedHost.code && hashCode === savedHost.code && netReady()) { reopenRoom(); return; }
-    if (myName && savedGuest && savedGuest.code && (!hashCode || hashCode === savedGuest.code) && netReady()) { joinRoom(savedGuest.code); return; }
+    if (window.GN && GN.code()) { $('hName').value = GN.name(); if (GN.isHost()) { if (rjNightRoom(savedHost)) rzAlone(function () { if (!role) reopenRoom(); }, function () { homeMsg = 'Your room is already open in another tab.'; homeErr = true; renderHome(); }); else createRoom(); } else { $('hCode').value = GN.code(); joinFromForm(); } return; }
+    if (myName && savedHost && savedHost.code && (hashCode === savedHost.code || (!hashCode && rzFresh(savedHost))) && netReady()) { rzAlone(function () { if (!role) reopenRoom(); }, function () { homeMsg = 'Your room is already open in another tab.'; homeErr = true; renderHome(); }); return; }
+    if (myName && savedGuest && savedGuest.code && (hashCode === savedGuest.code || (!hashCode && rzFresh(savedGuest))) && netReady()) { joinRoom(savedGuest.code); return; }
     if (hashCode.length === 4) { homeMsg = myName ? `Tap Join room to join room ${hashCode}.` : `Type your name, then tap Join room to join room ${hashCode}.`; renderHome(); }
   });
 })();

@@ -1,6 +1,7 @@
 /* Game Night offline helper for word-guess: the page comes from the internet when it can (so updates arrive),
-   and from the copy saved on this phone when it can't. Fonts and this game's own files are kept after first use. */
-const CACHE = 'gn-word-guess-v1';
+   and from the copy saved on this phone when it can't. Fonts, this game's own files and the shared
+   connection tools (/vendor/) are kept after first use. */
+const CACHE = 'gn-word-guess-v2';
 const HOME = new URL('./', self.registration.scope).href;
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.add(HOME)).catch(() => {}).then(() => self.skipWaiting()));
@@ -25,6 +26,12 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (req.mode === 'navigate') { if (url.href.split('#')[0].split('?')[0] === HOME) e.respondWith(page(req)); return; }
+  /* the connection tools all games share (/vendor/ on the hub): each file name carries a version and never
+     changes, so once saved the phone uses its copy without asking the internet again */
+  if (url.origin === location.origin && url.pathname.startsWith('/vendor/')) {
+    e.respondWith(caches.match(req).then(hit => hit || fetch(req).then(res => save(req, res))).catch(() => Response.error()));
+    return;
+  }
   const own = url.origin === location.origin && url.href.startsWith(self.registration.scope);
   const font = url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
   if (!own && !font) return;
