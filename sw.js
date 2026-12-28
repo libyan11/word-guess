@@ -32,6 +32,11 @@ self.addEventListener('fetch', e => {
     e.respondWith(caches.match(req).then(hit => hit || fetch(req).then(res => save(req, res))).catch(() => Response.error()));
     return;
   }
+  /* the language files can change: newest when online, the saved copy when not */
+  if (url.origin === location.origin && (url.pathname === '/gn-lang.js' || url.pathname.startsWith('/lang/'))) {
+    e.respondWith(fetch(req).then(res => save(req, res)).catch(() => caches.match(req).then(hit => hit || Response.error())));
+    return;
+  }
   const own = url.origin === location.origin && url.href.startsWith(self.registration.scope);
   const font = url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
   if (!own && !font) return;
